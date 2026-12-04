@@ -1,0 +1,5 @@
+project_id = "sanneomeo"
+
+[functions.sanneomeo]
+verify_jwt = false
+entrypoint = "./functions/sanneomeo/index.js"

@@ -30,11 +30,11 @@ export async function fetchApi(
     try {
       return JSON.parse(text);
     } catch {
-      console.error("[publicdata] non-JSON response:", text.slice(0, 200));
+      console.error("[publicdata] non-JSON response from", base);
       return null;
     }
-  } catch (e) {
-    console.error("[publicdata] fetch failed:", base, e);
+  } catch {
+    console.error("[publicdata] fetch failed:", base);
     return null;
   }
 }

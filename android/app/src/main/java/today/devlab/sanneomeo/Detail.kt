@@ -1,0 +1,336 @@
+package today.devlab.sanneomeo
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import java.io.ByteArrayOutputStream
+import org.json.JSONObject
+
+@Composable
+private fun lookup(path: String): JSONObject {
+    val data by
+        produceState(JSONObject(), path) {
+            value = JSONObject()
+            if (Cloud.enabled && path.isNotEmpty())
+                runCatching { Cloud.query(path) }.getOrNull()?.let { value = it }
+        }
+    return data
+}
+
+@Composable
+fun MountainPhoto(v: TrailModel, m: JSONObject, height: Dp, thumbnail: Boolean = false) {
+    val photo = lookup("photo?m=" + Uri.encode(m.s("ko")))
+    val url = photo.s("image").replaceFirst("http://", "https://")
+    Box(
+        Modifier.fillMaxWidth().height(height).background(Subtle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_trail),
+            null,
+            Modifier.size(if (thumbnail) 24.dp else 42.dp),
+            tint = Soft,
+        )
+        if (url.startsWith("https://")) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+            )
+            if (!thumbnail)
+                Text(
+                    v.t("photoCredit") + " " + photo.s("copyright"),
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = .6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp),
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    color = Color.White,
+                )
+        }
+    }
+}
+
+fun openMap(ctx: android.content.Context, v: TrailModel, m: JSONObject) {
+    val uri =
+        Uri.parse("https://www.google.com/maps/search/")
+            .buildUpon()
+            .appendQueryParameter("api", "1")
+            .appendQueryParameter("query", m.s("ko") + " " + m.s("en") + " South Korea")
+            .build()
+    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        .onFailure { v.notice = v.t("dMap") }
+}
+
+@Composable
+private fun SafetyCell(label: String, value: String, modifier: Modifier) {
+    Column(modifier.background(Subtle, RoundedCornerShape(12.dp)).padding(10.dp)) {
+        Caption(label)
+        Text(value, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun Entries(v: TrailModel, title: String, source: String, lines: List<String>) {
+    if (lines.isNotEmpty())
+        Panel {
+            Heading(v.t(title))
+            lines.forEachIndexed { i, line ->
+                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(line, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+            Caption(v.t(source))
+        }
+}
+
+private fun JSONObject.line(vararg fields: String) =
+    fields.map(::s).filter { it.isNotBlank() }.joinToString(" · ")
+
+@Composable
+fun Detail(v: TrailModel, m: JSONObject, back: () -> Unit, passport: () -> Unit) {
+    val ctx = LocalContext.current
+    val name = m.s("ko")
+    val coordinate = "lat=" + m.s("lat") + "&lng=" + m.s("lng")
+    val hasCoords = m.optDouble("lat") in 32.0..39.0 && m.optDouble("lng") in 124.0..132.0
+    val nearby = lookup(if (hasCoords) "nearby?" + coordinate + "&lang=" + v.lang else "")
+    val festivals = lookup(if (hasCoords) "festivals?" + coordinate + "&lang=" + v.lang else "")
+    val safety = lookup(if (hasCoords) "safety?" + coordinate else "")
+    val transit = lookup("transit?m=" + Uri.encode(name))
+    val poi = lookup("poi?m=" + Uri.encode(name))
+    val templeQuery = v.cat.getJSONObject("templeMap").optJSONObject(name)
+    val temple =
+        remember(name) {
+            templeQuery?.let { q ->
+                v.cat
+                    .rows("temples")
+                    .filter {
+                        it.s("name").contains(q.s("q")) && it.s("addr").contains(q.s("addr"))
+                    }
+                    .maxByOrNull { it.s("history").length }
+            }
+        }
+    TextButton(onClick = back, modifier = Modifier.padding(start = 12.dp)) {
+        Text("‹ " + v.say("Back", "뒤로", "戻る", "返回"))
+    }
+    Column(Gutter, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            v.name(m),
+            color = Ink,
+            fontSize = 28.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Caption(
+            listOf(name.takeIf { it != v.name(m) }.orEmpty(), v.province(m), m.s("elev") + " m")
+                .filter(String::isNotBlank)
+                .joinToString(" · ")
+        )
+    }
+    Box(Gutter.clip(RoundedCornerShape(15.dp))) { MountainPhoto(v, m, 144.dp) }
+    Row(Gutter.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val stats =
+            listOf(
+                v.t("df_" + m.s("d")) to v.t(if (m.optBoolean("est")) "estimated" else "lblDiff"),
+                (if (m.optBoolean("est")) "≈ " else "") + m.s("h") + " h" to v.t("stRound"),
+                "≈ " + (m.optDouble("h") * 2) + " km" to v.t("stDist"),
+            )
+        stats.forEach { (value, label) ->
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(14.dp), color = Subtle) {
+                Column(
+                    Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(value, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Caption(label)
+                }
+            }
+        }
+    }
+    OutlinedButton(
+        onClick = { openMap(ctx, v, m) },
+        modifier = Gutter.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Text(v.t("dMap"))
+    }
+    Panel {
+        Heading(v.t("pnSafety"))
+        val unknown = v.say("Unavailable", "정보 없음", "情報なし", "暂无信息")
+        val weather = safety.optJSONObject("weather")
+        val alert =
+            when (safety.optJSONObject("alert")?.s("type")) {
+                "rain" -> v.t("sfAlertRain")
+                "heat" -> v.t("sfAlertHeat")
+                else -> if (weather == null) unknown else v.t("sfNone")
+            }
+        val season =
+            when (safety.s("accessReason")) {
+                "spring" -> v.t("sfSpring")
+                "fall" -> v.t("sfFall")
+                else -> ""
+            }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SafetyCell(v.t("sfSunset"), safety.s("sunset").ifBlank { unknown }, Modifier.weight(1f))
+            SafetyCell(
+                v.t("sfAlert"),
+                alert +
+                    weather
+                        ?.s("tempC")
+                        ?.takeIf(String::isNotBlank)
+                        ?.let { " · " + it + "°C" }
+                        .orEmpty(),
+                Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SafetyCell(v.t("sfAccess"), season.ifBlank { unknown }, Modifier.weight(1f))
+            SafetyCell(v.t("sfEmg"), "119", Modifier.weight(1f))
+        }
+    }
+    Entries(v, "pnPeaks", "poiSrc", poi.rows("peaks").map { it.line("name", "elev") })
+    Entries(v, "pnTrailPoi", "poiSrc", poi.rows("features").map { it.line("name", "type") })
+    val hub = transit.optJSONObject("hub")
+    val trains =
+        transit.rows("trains").map {
+            it.line("dep", "arr", "type") +
+                it.s("fare")
+                    .takeIf { fare -> fare.isNotBlank() }
+                    ?.let { fare -> " · ₩" + fare }
+                    .orEmpty()
+        }
+    Entries(
+        v,
+        "pnTransit",
+        "tagoSrc",
+        if (trains.isEmpty() || hub == null) trains
+        else listOf("Seoul → " + hub.s(if (v.lang == "ko") "ko" else "en")) + trains,
+    )
+    Entries(v, "pnTransit", "poiSrc", transit.rows("poi").map { it.line("name", "type") })
+    Entries(v, "pnAfter", "nearbySrc", nearby.rows("food").map { it.line("title", "addr") })
+    Entries(
+        v,
+        "pnFestival",
+        "festSrc",
+        festivals.rows("items").map {
+            it.line("title", "start", "end") + " · " + it.s("distKm") + " km"
+        },
+    )
+    Entries(v, "pnNearby", "nearbySrc", nearby.rows("items").map { it.line("title", "addr") })
+    if (temple != null)
+        Entries(
+            v,
+            "pnStory",
+            "storySrc",
+            listOf(temple.line("name", "founded"), temple.s("history")),
+        )
+    VisitButton(v, m, passport)
+}
+
+@Composable
+private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
+    var checking by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf(false) }
+    var proof by remember { mutableStateOf<VisitObservation?>(null) }
+    var pendingPhoto by remember { mutableStateOf<String?>(null) }
+    var completing by remember { mutableStateOf(false) }
+    val already = v.has(m.s("ko"))
+    val locate = gpsRequest { fix ->
+        checking = false
+        val observation = fix?.observation()
+        if (observation == null || !observation.validFor(m, SystemClock.elapsedRealtimeNanos())) {
+            v.notice = v.invalidVisit()
+        } else if (completing) {
+            v.collect(m, observation, pendingPhoto)
+        } else {
+            proof = observation
+            ask = true
+        }
+        pendingPhoto = null
+        completing = false
+    }
+    fun submit(photo: String?) {
+        ask = false
+        val current = proof ?: return
+        proof = null
+        if (current.validFor(m, SystemClock.elapsedRealtimeNanos())) v.collect(m, current, photo)
+        else {
+            checking = true
+            completing = true
+            pendingPhoto = photo
+            locate()
+        }
+    }
+    val camera =
+        rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+            if (bmp != null) {
+                val bytes = ByteArrayOutputStream()
+                if (bmp.compress(Bitmap.CompressFormat.JPEG, 82, bytes) && bytes.size() <= 180000)
+                    submit(Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+                else {
+                    ask = true
+                    v.notice = v.t("photoSkip")
+                }
+            } else if (proof != null) ask = true
+        }
+    Button(
+        onClick = {
+            if (already) passport()
+            else {
+                checking = true
+                locate()
+            }
+        },
+        enabled = !checking && !v.busy,
+        modifier = Gutter.fillMaxWidth(),
+    ) {
+        Text(v.t(if (already) "stamped" else if (checking || v.busy) "stampChecking" else "cta"))
+    }
+    if (ask)
+        AlertDialog(
+            onDismissRequest = {
+                ask = false
+                proof = null
+            },
+            title = { Text(v.t("photoAskTitle")) },
+            text = { Text(v.t("photoAskDesc")) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ask = false
+                        runCatching { camera.launch(null) }
+                            .onFailure {
+                                ask = true
+                                v.notice = v.t("photoSkip")
+                            }
+                    }
+                ) {
+                    Text(v.t("photoTake"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { submit(null) }) { Text(v.t("photoSkip")) } },
+        )
+}
