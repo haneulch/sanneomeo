@@ -48,6 +48,8 @@ val Gutter = Modifier.padding(horizontal = 20.dp)
 class MainActivity : ComponentActivity() {
     private val model: TrailModel by viewModels()
 
+    private val passportAds by lazy { PassportAds(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars =
@@ -57,7 +59,13 @@ class MainActivity : ComponentActivity() {
             )
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         if (savedInstanceState == null) model.callback(intent.data)
-        setContent { TrailApp(model) }
+        setContent { TrailApp(model, passportAds) }
+        passportAds.requestConsent()
+    }
+
+    override fun onDestroy() {
+        passportAds.close()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -68,7 +76,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TrailApp(model: TrailModel) {
+private fun TrailApp(model: TrailModel, ads: PassportAds) {
     MaterialTheme(
         colorScheme =
             if (isSystemInDarkTheme())
@@ -120,6 +128,12 @@ private fun TrailApp(model: TrailModel) {
                 val mountain =
                     model.mountains.find { it.s("ko") == selected }
                         ?: model.cat.rows("mountains").find { it.s("ko") == selected }
+                fun navigateTo(destination: String) {
+                    val enteringPassport = destination == "tbPassport" && (tab != destination || selected.isNotBlank())
+                    selected = ""
+                    tab = destination
+                    if (enteringPassport) ads.onPassportEntry()
+                }
                 BackHandler(edit || mountain != null || tab != "tbDiscover") {
                     when {
                         edit -> edit = false
@@ -160,18 +174,17 @@ private fun TrailApp(model: TrailModel) {
                                                 }
                                             mountain != null ->
                                                 Detail(model, mountain, { selected = "" }) {
-                                                    selected = ""
-                                                    tab = "tbPassport"
+                                                    navigateTo("tbPassport")
                                                 }
                                             tab == "tbDiscover" ->
                                                 Discover(
                                                     model,
                                                     { edit = true },
                                                     { selected = it },
-                                                    { tab = "tbPassport" },
+                                                    { navigateTo("tbPassport") },
                                                 )
                                             tab == "tbList" -> MountainList(model) { selected = it }
-                                            else -> Passport(model)
+                                            else -> Passport(model, ads)
                                         }
                                     }
                                 }
@@ -192,10 +205,7 @@ private fun TrailApp(model: TrailModel) {
                                                     .selectable(
                                                         active,
                                                         role = Role.Tab,
-                                                        onClick = {
-                                                            selected = ""
-                                                            tab = key
-                                                        },
+                                                        onClick = { navigateTo(key) },
                                                     )
                                                     .heightIn(min = 48.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,

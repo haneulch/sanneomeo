@@ -5,7 +5,7 @@ export default function PrivacyPage() {
   return (
     <main style={{ maxWidth: 640, margin: "0 auto", padding: "32px 20px", lineHeight: 1.7 }}>
       <h1>개인정보처리방침</h1>
-      <p>최종 수정: 2026-12-04</p>
+      <p>최종 수정: 2026-12-09</p>
 
       <h2>수집하는 정보</h2>
       <ul>
@@ -19,6 +19,13 @@ export default function PrivacyPage() {
         로그인하면 언어와 산행 취향을 동기화하고, 계정으로 받은 스탬프와 사진을 산너머 전용
         Supabase에 보관합니다. 게스트 방문은 계정으로 전송하지 않습니다.
         패스포트 이미지는 직접 선택한 앱이나 위치로 공유·저장됩니다.</p>
+
+      <h2>Android 앱의 광고</h2>
+      <p>2.1부터 패스포트 화면에 Google AdMob 전면 광고가 표시될 수 있습니다.
+        Google은 광고 제공, 측정 및 부정 사용 방지를 위해 IP 주소, 기기 식별자(광고 ID 등),
+        앱·광고 상호작용 및 진단 정보를 처리할 수 있습니다. IP 주소로 대략적인 지역을 추정할 수 있으며 산행을 위해 허용한
+        위치 권한은 광고에 사용하지 않습니다. 해당 지역에서 필요한 경우 패스포트의 ‘광고 개인정보 설정’에서
+        선택을 변경할 수 있습니다. <a href="https://policies.google.com/technologies/partner-sites">Google의 데이터 사용 안내</a></p>
 
       <h2>보관과 보호</h2>
       <p>계정·스탬프 데이터는 Supabase(암호화 전송·저장)에 보관하며, 제3자에게 판매·제공하지 않습니다.</p>
@@ -34,7 +41,7 @@ export default function PrivacyPage() {
       <hr style={{ margin: "32px 0" }} />
 
       <h1>Privacy Policy</h1>
-      <p>Last updated: 2026-12-04</p>
+      <p>Last updated: 2026-12-09</p>
 
       <h2>What we collect</h2>
       <ul>
@@ -48,6 +55,14 @@ export default function PrivacyPage() {
         language and hiking preferences sync to SanNeomeo’s Supabase project. Stamps and optional photos
         collected while signed in are stored with your account. Exported passport images are shared or
         saved to your chosen destination.</p>
+
+      <h2>Advertising in the Android app</h2>
+      <p>From version 2.1, the passport may show Google AdMob interstitial ads.
+        Google may process IP addresses, device identifiers such as the advertising ID, app and ad
+        interactions, and diagnostics for advertising, measurement and fraud prevention. Google may estimate approximate location from an IP address. The ad SDK
+        does not use the location permission granted for hiking. Where applicable, you
+        can change your choices under Ad privacy options in the passport.
+        See <a href="https://policies.google.com/technologies/partner-sites">how Google uses data</a>.</p>
 
       <h2>Storage & protection</h2>
       <p>Account and stamp data are stored in Supabase (encrypted in transit and at rest) and are never sold or shared with third parties.</p>

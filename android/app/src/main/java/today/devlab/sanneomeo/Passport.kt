@@ -57,7 +57,7 @@ private fun shareCard(title: String, count: Int, caption: String, names: List<St
 }
 
 @Composable
-fun Passport(v: TrailModel) {
+fun Passport(v: TrailModel, ads: PassportAds) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val title = if (v.signed) v.t("ppTitle").replace("{name}", v.display) else v.t("ppTitleGuest")
@@ -254,10 +254,15 @@ fun Passport(v: TrailModel) {
         TextButton(onClick = { confirmDeletion = true }, enabled = !v.busy, modifier = Gutter) {
             Text(deleteLabel)
         }
+    if (ads.privacyOptionsRequired) {
+        TextButton(onClick = ads::showPrivacyOptions, modifier = Gutter) {
+            Text(v.say("Ad privacy options", "광고 개인정보 설정", "広告のプライバシー設定", "广告隐私设置"))
+        }
+    }
     val policyLabel = v.say("Privacy policy", "개인정보처리방침", "プライバシーポリシー", "隐私政策")
     TextButton(
         onClick = {
-            val uri = android.net.Uri.parse("https://sanneomeo.devlab.today/privacy")
+            val uri = android.net.Uri.parse("https://haneulch.github.io/sanneomeo/privacy/")
             runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 .onFailure { v.notice = policyLabel }
         }

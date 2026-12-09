@@ -33,8 +33,9 @@ android {
         applicationId = "today.devlab.sanneomeo"
         minSdk = 24
         targetSdk = 36
-        versionCode = setting("SANNEOMEO_VERSION_CODE").ifBlank { "2" }.toInt()
-        versionName = "2.0"
+        versionCode = setting("SANNEOMEO_VERSION_CODE").ifBlank { "3" }.toInt()
+        versionName = "2.1"
+        resValue("string", "admob_app_id", "ca-app-pub-9203871905829608~5884542482")
         buildConfigField("String", "SUPABASE_URL", "\"" + endpoint + "\"")
         buildConfigField("String", "PUBLIC_KEY", "\"" + publicKey + "\"")
     }
@@ -48,12 +49,22 @@ android {
             keyPassword = setting("SANNEOMEO_KEY_PASSWORD").ifBlank { storePassword.orEmpty() }
         }
     }
-    buildTypes { release { signingConfig = signingConfigs.findByName("upload") } }
+    buildTypes {
+        debug {
+            buildConfigField("String", "PASSPORT_AD_UNIT", "\"ca-app-pub-3940256099942544/1033173712\"")
+        }
+        release {
+            signingConfig = signingConfigs.findByName("upload")
+            buildConfigField("String", "PASSPORT_AD_UNIT", "\"ca-app-pub-9203871905829608/5964433536\"")
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.7.0")
+    implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     implementation("io.coil-kt:coil-compose:2.7.0")
