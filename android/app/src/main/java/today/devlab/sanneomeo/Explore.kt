@@ -1,7 +1,11 @@
 package today.devlab.sanneomeo
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.location.Location
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -30,7 +34,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-fun gpsRequest(onResult: (Location?) -> Unit): () -> Unit {
+fun gpsRequest(precise: Boolean = true, onResult: (Location?) -> Unit): () -> Unit {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val result by rememberUpdatedState(onResult)
@@ -38,11 +42,11 @@ fun gpsRequest(onResult: (Location?) -> Unit): () -> Unit {
     var job by remember { mutableStateOf<Job?>(null) }
     val measure = {
         job?.cancel()
-        job = scope.launch { result(ctx.foregroundFix()) }
+        job = scope.launch { result(ctx.foregroundFix(precise)) }
     }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            if (ctx.hasPreciseLocation()) measure() else result(null)
+            if (ctx.hasLocationPermission(precise)) measure() else result(null)
         }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -58,13 +62,11 @@ fun gpsRequest(onResult: (Location?) -> Unit): () -> Unit {
         }
     }
     return {
-        if (ctx.hasPreciseLocation()) measure()
+        if (ctx.hasLocationPermission(precise)) measure()
         else
             permission.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                )
+                if (precise) arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+                else arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
             )
     }
 }
@@ -310,10 +312,23 @@ fun MountainList(v: TrailModel, open: (String) -> Unit) {
     var lat by rememberSaveable { mutableDoubleStateOf(37.5665) }
     var lng by rememberSaveable { mutableDoubleStateOf(126.978) }
     var located by rememberSaveable { mutableStateOf(false) }
-    val locate = gpsRequest { fix ->
+    val ctx = LocalContext.current
+    val activity = LocalActivity.current
+    var checking by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val locate = gpsRequest(precise = false) { fix ->
+        checking = false
+        showSettings = sort == 1 && !ctx.hasLocationPermission(false) &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == false
         located = fix != null
         lat = fix?.latitude ?: 37.5665
         lng = fix?.longitude ?: 126.978
+    }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (sort == 1 && ctx.hasLocationPermission(false)) {
+            checking = true
+            locate()
+        }
     }
     val regions = listOf("all", "seoul", "gangwon", "chungcheong", "jeolla", "gyeongsang", "jeju")
     val filtered =
@@ -345,7 +360,11 @@ fun MountainList(v: TrailModel, open: (String) -> Unit) {
             rows.size.toString() +
                 " " +
                 v.t("cntSuffix") +
-                if (sort == 1) " · 📍 " + v.t(if (located) "locYou" else "locSeoul") else ""
+                when {
+                    sort != 1 -> ""
+                    checking -> " · " + v.t("stampChecking")
+                    else -> " · 📍 " + v.t(if (located) "locYou" else "locSeoul")
+                }
         )
     }
     OutlinedTextField(
@@ -378,15 +397,35 @@ fun MountainList(v: TrailModel, open: (String) -> Unit) {
         }
         Choices(listOf("srtRec", "srtDist", "srtElev").map(v::t), { sort == it }, true) {
             sort = it
-            if (it == 1 && !located) locate()
+            if (it == 1 && !checking && (!located || !ctx.hasLocationPermission(false))) {
+                located = false
+                checking = true
+                locate()
+            }
         }
+    }
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            text = { Text(v.say("Allow location in app settings to sort from your location.",
+                "내 위치를 기준으로 정렬하려면 앱 설정에서 위치 권한을 허용해 주세요.",
+                "現在地から近い順に並べるには、アプリの設定で位置情報を許可してください。",
+                "如需按当前位置排序，请在应用设置中允许访问位置信息。")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSettings = false
+                    settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
+                }) { Text(v.say("App settings", "앱 설정", "アプリの設定", "应用设置")) }
+            },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text(v.t("shareClose")) } },
+        )
     }
     rows.forEach { m ->
         MountainRow(
             v,
             m,
             open,
-            if (sort == 1 && distance(m).isFinite()) distance(m).roundToInt().toString() + " km"
+            if (sort == 1 && !checking && distance(m).isFinite()) distance(m).roundToInt().toString() + " km"
             else "",
         )
     }

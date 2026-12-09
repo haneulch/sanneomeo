@@ -16,8 +16,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-fun Context.hasPreciseLocation() =
-    checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+fun Context.hasLocationPermission(precise: Boolean) =
+    checkSelfPermission(if (precise) Manifest.permission.ACCESS_FINE_LOCATION else Manifest.permission.ACCESS_COARSE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
 
 @Suppress("DEPRECATION")
@@ -65,31 +65,39 @@ data class VisitObservation(
             .put("provider", if (gps) "gps" else "unknown")
 }
 
+private fun Location.usableFor(precise: Boolean): Boolean {
+    val age = SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos
+    return age in 0..60_000_000_000L && latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
+        (!precise || (provider == LocationManager.GPS_PROVIDER && hasAccuracy() && accuracy in 0.01f..100f))
+}
+
 @SuppressLint("MissingPermission")
-suspend fun Context.foregroundFix(): Location? {
-    if (!hasPreciseLocation()) return null
+suspend fun Context.foregroundFix(precise: Boolean): Location? {
+    if (!hasLocationPermission(precise)) return null
     val manager = getSystemService(LocationManager::class.java)
-    val provider = LocationManager.GPS_PROVIDER
+    val providers = buildList {
+        if (hasLocationPermission(true)) add(LocationManager.GPS_PROVIDER)
+        if (!precise) add(LocationManager.NETWORK_PROVIDER)
+    }.filter { manager.isProviderEnabled(it) }
+    if (providers.isEmpty()) return null
     return withTimeoutOrNull(18000) {
-        suspendCancellableCoroutine { continuation ->
-            val listener =
-                object : LocationListener {
+        try {
+            val recent = providers.mapNotNull(manager::getLastKnownLocation)
+                .filter { it.usableFor(precise) }.maxByOrNull { it.elapsedRealtimeNanos }
+            if (recent != null) return@withTimeoutOrNull recent
+            suspendCancellableCoroutine { continuation ->
+                val enabled = providers.toMutableSet()
+                val listener = object : LocationListener {
                     override fun onLocationChanged(location: Location) {
-                        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
-                        if (
-                            age in 0..60_000_000_000L &&
-                                location.hasAccuracy() &&
-                                location.accuracy in 0.01f..100f
-                        ) {
-                            if (continuation.isActive) {
-                                manager.removeUpdates(this)
-                                continuation.resume(location)
-                            }
+                        if (continuation.isActive && location.usableFor(precise)) {
+                            manager.removeUpdates(this)
+                            continuation.resume(location)
                         }
                     }
 
                     override fun onProviderDisabled(name: String) {
-                        if (continuation.isActive) {
+                        enabled.remove(name)
+                        if (enabled.isEmpty() && continuation.isActive) {
                             manager.removeUpdates(this)
                             continuation.resume(null)
                         }
@@ -100,24 +108,20 @@ suspend fun Context.foregroundFix(): Location? {
                     @Deprecated("Legacy location callback")
                     override fun onStatusChanged(name: String?, status: Int, extras: Bundle?) = Unit
                 }
-            try {
-                if (!manager.isProviderEnabled(provider)) {
-                    continuation.resume(null)
-                } else {
-                    manager.requestLocationUpdates(
-                        provider,
-                        500L,
-                        0f,
-                        listener,
-                        Looper.getMainLooper(),
-                    )
-                    continuation.invokeOnCancellation { manager.removeUpdates(listener) }
+                try {
+                    for (provider in providers) {
+                        manager.requestLocationUpdates(provider, 500L, 0f, listener, Looper.getMainLooper())
+                    }
+                } catch (e: RuntimeException) {
+                    manager.removeUpdates(listener)
+                    throw e
                 }
-            } catch (_: SecurityException) {
-                continuation.resume(null)
-            } catch (_: IllegalArgumentException) {
-                continuation.resume(null)
+                continuation.invokeOnCancellation { manager.removeUpdates(listener) }
             }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 }

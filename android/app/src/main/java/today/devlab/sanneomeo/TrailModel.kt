@@ -31,6 +31,8 @@ val difficulties = listOf("easy", "mod", "hard")
 val interests = listOf("chipGranite", "chipTemple", "chipFoliage", "chipSea", "chipSpring")
 
 object TrailGps {
+    const val VISIT_RADIUS_KM = 5
+
     fun distance(lat: Double, lng: Double, targetLat: Double, targetLng: Double): Double {
         val a =
             sin(Math.toRadians(lat - targetLat) / 2).pow(2) +
@@ -59,7 +61,7 @@ object TrailGps {
             lng in -180.0..180.0 &&
             targetLat in 32.0..39.0 &&
             targetLng in 124.0..132.0 &&
-            distance(lat, lng, targetLat, targetLng) + accuracy / 1000 <= 5
+            distance(lat, lng, targetLat, targetLng) + accuracy / 1000 <= VISIT_RADIUS_KM
 }
 
 @Suppress("DEPRECATION")
@@ -190,13 +192,25 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         return min(97, 70 + (score / 3.0).roundToInt())
     }
 
-    fun invalidVisit() =
-        say(
+    fun invalidVisit(observation: VisitObservation, mountain: JSONObject): String {
+        if (observation.mock) return say("Use your device’s real GPS location to collect a stamp.",
+            "모의 위치로는 스탬프를 받을 수 없어요. 기기의 실제 GPS 위치로 다시 시도해 주세요.",
+            "模擬位置ではスタンプを取得できません。端末の実際のGPS位置で再試行してください。",
+            "模拟位置无法获得印章，请使用设备的真实 GPS 位置重试。")
+        val distance = TrailGps.distance(observation.lat, observation.lng, mountain.optDouble("lat"), mountain.optDouble("lng"))
+        if (distance.isFinite() && distance > TrailGps.VISIT_RADIUS_KM) {
+            val km = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }.format(distance)
+            return say("You are about $km km from this mountain. Try again within 5 km.",
+                "이 산의 기준점에서 약 ${km}km 떨어져 있어요. 5km 이내에서 다시 시도해 주세요.",
+                "山の基準点まで約${km}kmです。5km以内で再試行してください。", "距该山的参考点约 ${km} 公里，请在 5 公里范围内重试。")
+        }
+        return say(
             "Visit could not be verified. Use precise GPS within 5 km of the mountain.",
             "방문을 인증하지 못했습니다. 산에서 5km 이내에서 정밀 GPS로 다시 시도해 주세요.",
             "訪問を確認できません。山から5km以内で正確なGPSを使ってください。",
             "无法验证到访。请在山峰5公里内使用精确GPS重试。",
         )
+    }
 
     fun name(m: JSONObject): String {
         val ko = m.s("ko")
@@ -404,7 +418,7 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
                 try {
                     if (owner != account) return@withLock
                     if (!observation.validFor(m, android.os.SystemClock.elapsedRealtimeNanos())) {
-                        notice = invalidVisit()
+                        notice = invalidVisit(observation, m)
                         return@withLock
                     }
                     val proof = observation.payload()

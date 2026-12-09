@@ -1,6 +1,7 @@
 package today.devlab.sanneomeo
 
 import android.content.Intent
+import android.location.LocationManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
@@ -257,12 +258,23 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
     var proof by remember { mutableStateOf<VisitObservation?>(null) }
     var pendingPhoto by remember { mutableStateOf<String?>(null) }
     var completing by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
     val already = v.has(m.s("ko"))
     val locate = gpsRequest { fix ->
         checking = false
         val observation = fix?.observation()
-        if (observation == null || !observation.validFor(m, SystemClock.elapsedRealtimeNanos())) {
-            v.notice = v.invalidVisit()
+        if (observation == null) {
+            v.notice = when {
+                !ctx.hasLocationPermission(true) -> v.say("Allow precise location in app settings to verify your visit.",
+                    "방문을 인증하려면 앱 설정에서 정확한 위치를 허용해 주세요.", "訪問確認にはアプリ設定で正確な位置情報を許可してください。", "请在应用设置中允许精确位置以验证到访。")
+                !ctx.getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER) ->
+                    v.say("Turn on device location and try again.", "기기의 위치 기능을 켠 뒤 다시 시도해 주세요.",
+                        "端末の位置情報をオンにして再試行してください。", "请开启设备定位后重试。")
+                else -> v.say("Could not get an accurate GPS fix. Try again outdoors.", "정확한 GPS 신호를 받지 못했어요. 탁 트인 곳에서 다시 시도해 주세요.",
+                    "正確なGPS信号を受信できませんでした。屋外で再試行してください。", "未能获取准确的 GPS 信号，请在开阔处重试。")
+            }
+        } else if (!observation.validFor(m, SystemClock.elapsedRealtimeNanos())) {
+            v.notice = v.invalidVisit(observation, m)
         } else if (completing) {
             v.collect(m, observation, pendingPhoto)
         } else {
@@ -307,7 +319,16 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
         enabled = !checking && !v.busy,
         modifier = Gutter.fillMaxWidth(),
     ) {
-        Text(v.t(if (already) "stamped" else if (checking || v.busy) "stampChecking" else "cta"))
+        if (checking || v.busy) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(when {
+            checking -> v.t("stampChecking")
+            v.busy -> v.say("Saving stamp…", "스탬프 저장 중…", "スタンプを保存中…", "正在保存印章…")
+            already -> v.t("stamped")
+            else -> v.t("cta")
+        })
     }
     if (ask)
         AlertDialog(
