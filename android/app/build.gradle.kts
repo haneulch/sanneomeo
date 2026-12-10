@@ -34,8 +34,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 36
-        versionCode = setting("SANNEOMEO_VERSION_CODE").ifBlank { "4" }.toInt()
-        versionName = "2.1.1"
+        versionCode = setting("SANNEOMEO_VERSION_CODE").ifBlank { "5" }.toInt()
+        versionName = "2.2.0"
         resValue("string", "admob_app_id", "ca-app-pub-9203871905829608~5884542482")
         buildConfigField("String", "SUPABASE_URL", "\"" + endpoint + "\"")
         buildConfigField("String", "PUBLIC_KEY", "\"" + publicKey + "\"")
