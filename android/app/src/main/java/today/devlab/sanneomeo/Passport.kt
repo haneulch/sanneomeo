@@ -72,7 +72,7 @@ fun Passport(v: TrailModel, ads: PassportAds) {
         remember(showCard, title, names, caption) {
             if (showCard) shareCard(title, names.size, caption, names) else null
         }
-    var photo by remember { mutableStateOf<Bitmap?>(null) }
+    var historyMountain by remember(v.account) { mutableStateOf<String?>(null) }
     var confirmDeletion by remember { mutableStateOf(false) }
     val deleteLabel = v.say("Delete account", "계정 삭제", "アカウントを削除", "删除账户")
     var hint by remember { mutableStateOf("") }
@@ -162,28 +162,9 @@ fun Passport(v: TrailModel, ads: PassportAds) {
         ProgressBar(names.size, 100, Action, MaterialTheme.colorScheme.outlineVariant)
         Caption(v.t("h100Desc"))
     }
-    val openPhoto: (org.json.JSONObject) -> Unit = { stamp ->
-        scope.launch {
-            val bitmap =
-                runCatching {
-                        val raw = v.photo(stamp.s("mountain"))
-                        if (raw.isBlank()) null
-                        else
-                            withContext(Dispatchers.Default) {
-                                val bytes = Base64.decode(raw, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }
-                    }
-                    .getOrNull()
-            if (bitmap != null) photo = bitmap
-            else
-                v.notice =
-                    v.say("No photo available.", "표시할 사진이 없습니다.", "表示できる写真がありません。", "没有可显示的照片。")
-        }
-    }
     v.pendingVisits.forEach { visit ->
         val name = visit.s("mountain")
-        Column(Gutter.fillMaxWidth().clickable { openPhoto(visit) }.padding(vertical = 4.dp)) {
+        Column(Gutter.fillMaxWidth().clickable { historyMountain = name }.padding(vertical = 4.dp)) {
             Text(v.mountains.find { it.s("ko") == name }?.let(v::name) ?: name)
             val status = if (visit.optBoolean("rejected"))
                 v.say("Please verify again at the mountain.", "서버 인증 실패 · 산에서 다시 인증해 주세요.",
@@ -202,7 +183,7 @@ fun Passport(v: TrailModel, ads: PassportAds) {
                         Modifier.weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Subtle)
-                            .clickable { openPhoto(v.stamps[index]) }
+                            .clickable { historyMountain = v.stamps[index].s("mountain") }
                             .padding(8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -317,13 +298,8 @@ fun Passport(v: TrailModel, ads: PassportAds) {
             text = { Text(hint) },
             confirmButton = { TextButton(onClick = { hint = "" }) { Text(v.t("shareClose")) } },
         )
-    photo?.let { img ->
-        AlertDialog(
-            onDismissRequest = { photo = null },
-            title = { Text(v.t("summitPhoto")) },
-            text = { Image(img.asImageBitmap(), v.t("summitPhoto"), Modifier.fillMaxWidth()) },
-            confirmButton = { TextButton(onClick = { photo = null }) { Text(v.t("shareClose")) } },
-        )
+    historyMountain?.let { mountain ->
+        VisitHistory(v, mountain) { historyMountain = null }
     }
     card?.let { img ->
         AlertDialog(
@@ -418,5 +394,83 @@ private fun Challenge(title: String, count: Int, total: Int) {
             Caption("$count / $total")
         }
         ProgressBar(count, total, Action)
+    }
+}
+
+@Composable
+private fun VisitHistory(v: TrailModel, mountain: String, close: () -> Unit) {
+    val rows = (v.pendingVisits + v.visits).filter { it.s("mountain") == mountain }
+        .sortedWith(compareByDescending<org.json.JSONObject> { it.s("date").take(10) }.thenByDescending { it.s("visitId") })
+    val numbers = rows.asReversed().filterNot { it.optBoolean("rejected") }
+        .mapIndexed { index, row -> row.visitKey() to index + 1 }.toMap()
+    var selected by remember(mountain) { mutableStateOf(rows.firstOrNull()?.visitKey()) }
+    val name = v.mountains.find { it.s("ko") == mountain }?.let(v::name) ?: mountain
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(name + " · " + v.say("Visit history", "방문 기록", "訪問記録", "到访记录")) },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                items(rows.size, key = { rows[it].visitKey() }) { index ->
+                    val row = rows[index]
+                    val id = row.visitKey()
+                    val expanded = selected == id
+                    TextButton(onClick = { selected = if (expanded) null else id }, modifier = Modifier.fillMaxWidth()) {
+                        val number = numbers[id]
+                        val label = if (number == null)
+                            v.say("Verification failed", "인증 실패", "認証失敗", "验证失败")
+                        else v.say("Visit $number", "${number}번째 방문", "${number}回目", "第 $number 次")
+                        Text(row.s("date").take(10) + "  ·  " + label)
+                    }
+                    if (expanded) {
+                        if (row in v.pendingVisits && !row.optBoolean("rejected"))
+                            Caption(if (row.optBoolean("needsSignIn"))
+                                v.say("Sign in again to sync", "다시 로그인하면 동기화돼요.", "再ログインして同期", "重新登录后同步")
+                            else v.pendingLabel())
+                        VisitEntry(v, row)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text(v.t("shareClose")) } },
+    )
+}
+
+@Composable
+private fun VisitEntry(v: TrailModel, row: org.json.JSONObject) {
+    var note by remember(row) { mutableStateOf(row.s("note")) }
+    var image by remember(row) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(row) { mutableStateOf(true) }
+    var failed by remember(row) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    val owner = v.account
+    LaunchedEffect(owner, row, retry) {
+        loading = true
+        failed = false
+        try {
+            val data = v.visitDetails(owner, row)
+            note = data.s("note")
+            val raw = data.s("photo")
+            image = if (raw.isBlank()) null else withContext(Dispatchers.Default) {
+                val bytes = Base64.decode(raw, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            loading = false
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (note.isNotBlank()) Text(note)
+        image?.let { Image(it.asImageBitmap(), v.t("summitPhoto"), Modifier.fillMaxWidth().heightIn(max = 220.dp)) }
+        when {
+            loading -> CircularProgressIndicator(Modifier.size(20.dp))
+            failed -> TextButton(onClick = { retry++ }) {
+                Text(v.say("Retry loading visit", "방문 기록 다시 불러오기", "訪問記録を再読み込み", "重新加载记录"))
+            }
+            image == null && note.isBlank() -> Caption(v.say("Date only", "날짜만 기록한 방문이에요.", "日付のみの記録です。", "仅记录了日期。"))
+        }
     }
 }

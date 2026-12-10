@@ -14,6 +14,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun JSONObject.visitKey() = s("visitId").ifBlank { getString("mountain") }
+
 internal class StampOutbox(
     private val records: SharedPreferences,
     private val encrypted: SharedPreferences,
@@ -23,45 +25,47 @@ internal class StampOutbox(
     fun proof(owner: String, name: String) = encrypted.getString("proof:$owner:$name", null)?.let(::JSONObject)
 
     fun enqueue(owner: String, proof: JSONObject, date: String) {
-        val name = proof.getString("mountain")
-        val row = JSONObject().put("mountain", name).put("date", date)
-        val rows = pending(owner).filterNot { it.s("mountain") == name } + row
-        check(encrypted.edit().putString("proof:$owner:$name", proof.toString())
+        val key = proof.visitKey()
+        val row = JSONObject().put("mountain", proof.getString("mountain")).put("date", date)
+        if (proof.has("visitId")) row.put("visitId", key).put("note", proof.s("note"))
+        val rows = pending(owner).filterNot { it.visitKey() == key } + row
+        check(encrypted.edit().putString("proof:$owner:$key", proof.toString())
             .putString("pending:$owner", JSONArray(rows).toString()).commit())
     }
 
-    suspend fun deliver(owner: String, name: String, upload: suspend (JSONObject) -> JSONObject) {
-        if (pending(owner).none { it.s("mountain") == name && !it.optBoolean("rejected") }) return
-        val queued = requireNotNull(proof(owner, name))
+    suspend fun deliver(owner: String, key: String, upload: suspend (JSONObject) -> JSONObject) {
+        if (pending(owner).none { it.visitKey() == key && !it.optBoolean("rejected") }) return
+        val queued = requireNotNull(proof(owner, key))
         val saved = try {
             upload(queued)
         } catch (_: VisitRejected) {
             val rows = pending(owner)
-            rows.find { it.s("mountain") == name }?.put("rejected", true)
+            rows.find { it.visitKey() == key }?.put("rejected", true)
             val editor = encrypted.edit().putString("pending:$owner", JSONArray(rows).toString())
-            if (queued.has("photo")) editor.putString("proof:$owner:$name", JSONObject().put("photo", queued.getString("photo")).toString())
-            else editor.remove("proof:$owner:$name")
+            if (queued.has("photo")) editor.putString("proof:$owner:$key", JSONObject().put("photo", queued.getString("photo")).toString())
+            else editor.remove("proof:$owner:$key")
             check(editor.commit())
             return
         }
-        check(saved.getString("mountain") == name && saved.getString("date").isNotBlank())
-        val done = confirmed(owner).filterNot { it.s("mountain") == name } + saved
+        check(saved.getString("mountain") == queued.getString("mountain") && saved.visitKey() == key && saved.getString("date").isNotBlank())
+        if (queued.has("note")) saved.put("note", queued.s("note")).put("hasPhoto", queued.has("photo"))
+        val done = confirmed(owner).filterNot { it.visitKey() == key } + saved
         check(records.edit().putString("stamps:$owner", JSONArray(done).toString()).commit())
-        val remaining = pending(owner).filterNot { it.s("mountain") == name }
-        check(encrypted.edit().remove("proof:$owner:$name")
+        val remaining = pending(owner).filterNot { it.visitKey() == key }
+        check(encrypted.edit().remove("proof:$owner:$key")
             .putString("pending:$owner", JSONArray(remaining).toString()).commit())
     }
 
-    fun needsSignIn(owner: String, name: String) {
+    fun needsSignIn(owner: String, key: String) {
         val rows = pending(owner)
-        val row = rows.find { it.s("mountain") == name } ?: return
+        val row = rows.find { it.visitKey() == key } ?: return
         row.put("needsSignIn", true)
         check(encrypted.edit().putString("pending:$owner", JSONArray(rows).toString()).commit())
     }
 
     fun clear(owner: String) {
         val editor = encrypted.edit().remove("pending:$owner")
-        pending(owner).forEach { editor.remove("proof:$owner:" + it.s("mountain")) }
+        pending(owner).forEach { editor.remove("proof:$owner:" + it.visitKey()) }
         check(editor.commit())
     }
 }
@@ -104,16 +108,16 @@ internal class StampSync(private val app: Application) {
         return refreshed.getString("access_token")
     }
 
-    fun schedule(owner: String, name: String, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP): Operation {
+    fun schedule(owner: String, key: String, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP): Operation {
         val request = OneTimeWorkRequestBuilder<VisitUploadWorker>()
-            .setInputData(workDataOf("owner" to owner, "mountain" to name))
+            .setInputData(workDataOf("owner" to owner, "visitKey" to key))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-        return WorkManager.getInstance(app).enqueueUniqueWork("stamp:$owner:$name", policy, request)
+        return WorkManager.getInstance(app).enqueueUniqueWork("stamp:$owner:$key", policy, request)
     }
 
     fun resume(owner: String, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
-        outbox.pending(owner).filterNot { it.optBoolean("rejected") }.forEach { schedule(owner, it.s("mountain"), policy) }
+        outbox.pending(owner).filterNot { it.optBoolean("rejected") }.forEach { schedule(owner, it.visitKey(), policy) }
     }
 
 
@@ -123,11 +127,11 @@ class VisitUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val sync = (applicationContext as TrailApplication).uploads
         val owner = inputData.getString("owner") ?: return@withContext Result.failure()
-        val name = inputData.getString("mountain") ?: return@withContext Result.failure()
+        val key = inputData.getString("visitKey") ?: inputData.getString("mountain") ?: return@withContext Result.failure()
         sync.lock.withLock {
             if (sync.owner != owner) return@withLock Result.success()
             try {
-                sync.outbox.deliver(owner, name) { proof ->
+                sync.outbox.deliver(owner, key) { proof ->
                     Cloud.uploadVisit(sync.token(), proof)
                 }
                 Result.success()
@@ -135,7 +139,7 @@ class VisitUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
                 throw e
             } catch (e: HttpFailure) {
                 if (e.status in setOf(400, 401, 403)) {
-                    sync.outbox.needsSignIn(owner, name)
+                    sync.outbox.needsSignIn(owner, key)
                     Result.success()
                 } else Result.retry()
             } catch (e: Exception) {

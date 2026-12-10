@@ -10,7 +10,7 @@ export default function PrivacyPage() {
       <h2>수집하는 정보</h2>
       <ul>
         <li><b>Google 로그인(선택)</b>: 이메일, 이름. 스탬프를 계정에 보존하는 용도로만 사용합니다.</li>
-        <li><b>등산 스탬프 기록</b>: 방문한 산 이름과 적립 시각.</li>
+        <li><b>등산 스탬프 기록</b>: 방문한 산 이름과 방문일, 방문별로 직접 추가한 한 줄 메모와 사진.</li>
         <li><b>위치 정보</b>: 거리순 정렬과 방문 확인에 사용합니다. Android에서 로그인 후 스탬프를 요청하면 좌표, 측정 시간, 오차와 공급자·모의 위치 여부를 산너머 서버로 보내 검증합니다. 전송 전에는 방문 인증 정보와 첨부 사진을 기기에 암호화해 보관하고, 연결이 복구되면 같은 계정으로 전송합니다. 동기화가 끝나면 기기의 대기 기록을 삭제합니다. 서버 스탬프에는 산 이름과 방문일을 보관합니다.</li>
       </ul>
 
@@ -46,7 +46,7 @@ export default function PrivacyPage() {
       <h2>What we collect</h2>
       <ul>
         <li><b>Google sign-in (optional)</b>: email and name, used only to keep your stamps on your account.</li>
-        <li><b>Hiking stamps</b>: the mountain visited and the time collected.</li>
+        <li><b>Hiking stamps</b>: the mountain and date of each visit, plus any note or photo you choose to add.</li>
         <li><b>Location</b>: used for distance sorting and visit verification. When a signed-in Android user requests a stamp, the app sends coordinates, measurement time, accuracy, provider and mock-location status to the SanNeomeo server for verification. Before upload, verification data and any attached photo are encrypted on the device. The app uploads pending visits under the same account when connected, then removes the local pending record. The server stamp stores the mountain and visit date.</li>
       </ul>
 

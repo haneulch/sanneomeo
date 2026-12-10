@@ -91,6 +91,8 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
     var syncing by mutableStateOf(false)
 
+    var visits by mutableStateOf(listOf<JSONObject>())
+        private set
     var pendingVisits by mutableStateOf(listOf<JSONObject>())
         private set
     private val stampListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -101,11 +103,11 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
 
     private fun readStamps() {
         val confirmed = uploads.outbox.confirmed(account)
-        val confirmedNames = confirmed.mapTo(mutableSetOf()) { it.s("mountain") }
+        val confirmedKeys = confirmed.mapTo(mutableSetOf()) { it.visitKey() }
         val queue = if (signed) uploads.outbox.pending(account) else emptyList()
-        pendingVisits = queue.filterNot { it.optBoolean("rejected") && it.s("mountain") in confirmedNames }
-        val pendingNames = pendingVisits.mapTo(mutableSetOf()) { it.s("mountain") }
-        stamps = confirmed.filterNot { it.s("mountain") in pendingNames }
+        pendingVisits = queue.filterNot { it.visitKey() in confirmedKeys }
+        visits = confirmed.sortedWith(compareBy({ it.s("date").take(10) }, { it.s("visitId") }))
+        stamps = visits.distinctBy { it.s("mountain") }
     }
 
     override fun onCleared() {
@@ -175,7 +177,7 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveStamps(value: List<JSONObject>) {
-        val confirmed = value.distinctBy { it.s("mountain") }
+        val confirmed = value.distinctBy { it.visitKey() }
         prefs.edit().putString("stamps:$account", JSONArray(confirmed).toString()).apply()
         readStamps()
     }
@@ -389,7 +391,14 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
                     prefs.edit().putString("taste:$account", it.toString()).apply()
                 }
         }
-        saveStamps(Cloud.passport(jwt).rows("stamps"))
+        val passport = Cloud.passport(jwt)
+        val local = uploads.outbox.confirmed(account).associateBy { it.visitKey() }
+        val remote = passport.rows(if (passport.has("visits")) "visits" else "stamps")
+        for (row in remote) {
+            val cached = local[row.visitKey()] ?: continue
+            if (cached.has("note")) row.put("note", cached.s("note")).put("hasPhoto", cached.optBoolean("hasPhoto"))
+        }
+        saveStamps(remote)
     }
 
     fun sync() {
@@ -408,9 +417,9 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun collect(m: JSONObject, observation: VisitObservation, photo: String?) {
+    fun collect(m: JSONObject, observation: VisitObservation, photo: String?, note: String = "") {
         val name = m.s("ko")
-        if (busy || has(name) || isPending(name)) return
+        if (busy) return
         val checkedAt = System.currentTimeMillis()
         if (!observation.validFor(m, android.os.SystemClock.elapsedRealtimeNanos())) {
             notice = invalidVisit(observation, m)
@@ -421,25 +430,29 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             lock.withLock {
                 try {
-                    if (owner != account || has(name) || isPending(name)) return@withLock
+                    if (owner != account) return@withLock
                     val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
-                    if (signed) formatter.timeZone = TimeZone.getTimeZone("Asia/Seoul")
+                    formatter.timeZone = TimeZone.getTimeZone("Asia/Seoul")
                     val date = formatter.format(Date(observation.time))
-                    val record = JSONObject().put("mountain", name).put("date", date)
+                    val key = "${observation.time}-${java.util.UUID.randomUUID()}"
+                    val record = JSONObject().put("mountain", name).put("date", date).put("visitId", key)
+                        .put("note", note).put("hasPhoto", photo != null)
                     if (signed) {
                         val proof = observation.payload().put("mountain", name).put("checkedAt", checkedAt).put("account", owner)
+                            .put("visitId", key).put("note", note)
                         if (photo != null) proof.put("photo", photo)
                         withContext(Dispatchers.IO) {
-                            uploads.schedule(owner, name, ExistingWorkPolicy.APPEND_OR_REPLACE).result.get()
+                            uploads.schedule(owner, key, ExistingWorkPolicy.APPEND_OR_REPLACE).result.get()
                             uploads.outbox.enqueue(owner, proof, date)
                         }
                         readStamps()
                         notice = pendingLabel()
                     } else {
-                        if (photo != null)
-                            prefs.edit().putString("photo:guest:$name", photo).apply()
-                        saveStamps(stamps + record)
-                        notice = t("stamped")
+                        val editor = prefs.edit().putString("stamps:guest", JSONArray(visits + record).toString())
+                        if (photo != null) editor.putString("photo:guest:$key", photo)
+                        withContext(Dispatchers.IO) { check(editor.commit()) }
+                        readStamps()
+                        notice = say("Visit saved", "방문 기록을 저장했어요.", "訪問を記録しました。", "到访记录已保存。")
                     }
                 } catch (_: Exception) {
                     notice = failed()
@@ -453,10 +466,15 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     fun pendingLabel() = say("Saved on device · Sync pending", "기기에 저장됨 · 동기화 대기", "端末に保存済み・同期待ち", "已存到设备 · 等待同步")
     fun isPending(name: String) = pendingVisits.any { it.s("mountain") == name && !it.optBoolean("rejected") }
 
-    suspend fun photo(name: String): String =
-        lock.withLock {
-            if (pendingVisits.any { it.s("mountain") == name }) uploads.outbox.proof(account, name)?.s("photo").orEmpty()
-            else if (signed) Cloud.record(uploads.token(), name).s("photo")
-            else prefs.getString("photo:guest:$name", "").orEmpty()
+    suspend fun visitDetails(owner: String, row: JSONObject): JSONObject = lock.withLock {
+        check(owner == account)
+        val key = row.visitKey()
+        val pending = if (signed) uploads.outbox.proof(owner, key) else null
+        when {
+            pending != null -> JSONObject().put("note", row.s("note")).put("photo", pending.s("photo"))
+            !signed -> JSONObject().put("note", row.s("note")).put("photo", prefs.getString("photo:guest:$key", ""))
+            row.optBoolean("rejected") || (row.has("note") && !row.optBoolean("hasPhoto")) -> row
+            else -> Cloud.record(uploads.token(), row)
         }
+    }
 }

@@ -39,4 +39,30 @@ class StampOutboxTest {
         restored.clear("B")
         assertNull(restored.proof("B", mountain))
     }
+
+    @Test
+    fun twoOfflineVisitsToOneMountainSurviveReverseDeliveryAndRetry() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val records = context.getSharedPreferences("revisit-confirmed", 0)
+        val encrypted = context.getSharedPreferences("revisit-pending", 0)
+        records.edit().clear().commit()
+        encrypted.edit().clear().commit()
+        val queue = StampOutbox(records, encrypted)
+        val first = JSONObject().put("mountain", "북한산").put("visitId", "first").put("note", "봄").put("photo", "one")
+        val second = JSONObject().put("mountain", "북한산").put("visitId", "second").put("note", "겨울")
+        queue.enqueue("A", first, "2026-04-10")
+        queue.enqueue("A", second, "2026-12-10")
+        val restored = StampOutbox(records, encrypted)
+        assertEquals(2, restored.pending("A").size)
+        for (entry in restored.pending("A").reversed()) {
+            restored.deliver("A", entry.visitKey()) { proof ->
+                assertEquals(entry.s("note"), proof.s("note"))
+                JSONObject(entry.toString())
+            }
+        }
+        restored.deliver("A", "first") { error("duplicate upload") }
+        assertEquals(setOf("봄", "겨울"), restored.confirmed("A").map { it.s("note") }.toSet())
+        assertEquals(1, restored.confirmed("A").distinctBy { it.s("mountain") }.size)
+        assertTrue(restored.pending("A").isEmpty())
+    }
 }

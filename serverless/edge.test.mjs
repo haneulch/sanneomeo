@@ -16,8 +16,9 @@ globalThis.fetch = async (url, options) => {
   if (path === '/auth/v1/user') return Response.json({ id: user, created_at: '2020-01-01T00:00:00Z' });
   assert.equal(options.headers.apikey, 'test-service');
   if (path === '/storage/v1/object/list/sanneomeo-verified') {
-    assert.equal(JSON.parse(options.body).prefix, user + '/');
-    return Response.json([...stored.keys()].map(name => ({ name, created_at: '2026-12-04' })));
+    const { prefix, offset = 0, limit } = JSON.parse(options.body);
+    assert.equal(prefix, user + '/');
+    return Response.json([...stored.keys()].sort().slice(offset, offset + limit).map(name => ({ name, created_at: '2026-12-04' })));
   }
   if (path === '/auth/v1/admin/users/' + user) {
     assert.equal(options.method, 'DELETE');
@@ -44,7 +45,7 @@ globalThis.fetch = async (url, options) => {
     if (!marker && stored.has(name)) return Response.json({error:'Duplicate'}, {status:400});
     stored.set(name, JSON.parse(options.body));
   }
-  return Response.json(stored.get(name));
+  return stored.has(name) ? Response.json(stored.get(name)) : Response.json({}, { status: 404 });
 };
 function call(path, body, account = true) {
   const headers = { apikey: 'test-public' };
@@ -103,5 +104,41 @@ test('delayed delivery checks the original observation, preserves its date and i
     method: 'DELETE', headers: { apikey: 'test-public', Authorization: 'Bearer test-user' },
   }));
   assert.equal(response.status, 200);
+  assert.equal(stored.size, 0);
+});
+
+test('repeat visits retain separate notes and photos, one stamp, and the original visit on retry', async () => {
+  const time = Date.parse('2026-01-01T12:00:00Z');
+  const makeVisit = (when, suffix, note) => ({ account: user, mountain: '북한산', lat: 37.658, lng: 126.977,
+    accuracy: 10, provider: 'gps', mock: false, time: when, checkedAt: when + 10, note,
+    visitId: when + '-12345678-0000-4000-8000-00000000000' + suffix });
+  const spring = { ...makeVisit(time, '1', '첫 방문'), photo: '/9j/abcd' };
+  const winter = makeVisit(time + 86400000, '2', '다시 찾은 산');
+  const sameDay = makeVisit(time, '3', '');
+  for (const change of [{ note: 'x'.repeat(161) }, {note: 'a\nb'}, { visitId: '../' }, { time: time + 1 }, { account: 'other' }])
+    assert.equal((await call('journal', { ...spring, ...change })).status, 422);
+  for (const body of [winter, spring, sameDay, { ...spring, note: 'retry' }])
+    assert.equal((await call('journal', body)).status, 200);
+  const get = async path => (await call(path)).json();
+  const passport = await get('passport?history=1');
+  assert.deepEqual(passport.stamps, [{ mountain: spring.mountain, date: '2026-01-01' }]);
+  assert.deepEqual(passport.visits.map(r => r.visitId), [spring.visitId, sameDay.visitId, winter.visitId]);
+  const details = 'stamp?m=' + encodeURIComponent(spring.mountain);
+  assert.equal((await get(details)).photo, spring.photo);
+  assert.equal((await get(details + '&visitId=' + spring.visitId)).note, spring.note);
+  assert.equal((await get(details + '&visitId=' + winter.visitId)).photo, null);
+  assert.equal((await call('stamp?m=other&visitId=' + winter.visitId)).status, 404);
+  const oldClient = await call('queued-stamp', { ...winter, visitId: undefined });
+  assert.deepEqual(await oldClient.json(), passport.stamps[0]);
+  assert.equal(stored.size, 3);
+  const legacyKey = Buffer.from(spring.mountain).toString('hex');
+  stored.set(legacyKey, {mountain: spring.mountain, date: '2026-12-04', photo: '/9j/legacy'});
+  assert.equal((await get('passport?history=1')).visits.length, 4);
+  assert.equal((await get(details + '&legacy=1')).photo, '/9j/legacy');
+  for (let i = 0; i < 501; i++) stored.set('test-' + i, {});
+  assert.equal((await get('passport?history=1')).visits.length, 4);
+  assert.equal((await handler(new Request('https://trail.invalid/functions/v1/sanneomeo/account', {
+    method: 'DELETE', headers: { apikey: 'test-public', Authorization: 'Bearer test-user' },
+  }))).status, 200);
   assert.equal(stored.size, 0);
 });

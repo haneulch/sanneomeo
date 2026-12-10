@@ -60,16 +60,20 @@ object Cloud {
 
     suspend fun deleteAccount(token: String) = request(edge + "account", "DELETE", token = token)
 
-    suspend fun passport(token: String) = request(edge + "passport", token = token)
+    suspend fun passport(token: String) = request(edge + "passport?history=1", token = token)
 
     suspend fun uploadVisit(token: String, body: JSONObject): JSONObject =
         try {
-            request(edge + "queued-stamp", "POST", body, token)
+            request(edge + (if (body.has("visitId")) "journal" else "queued-stamp"), "POST", body, token)
         } catch (failure: HttpFailure) {
             if (failure.status in setOf(400, 413, 422)) throw VisitRejected()
             throw failure
         }
 
-    suspend fun record(token: String, name: String) =
-        request(edge + "stamp?m=" + Uri.encode(name), token = token)
+    suspend fun record(token: String, visit: JSONObject): JSONObject {
+        val query = Uri.Builder().appendQueryParameter("m", visit.getString("mountain"))
+        if (visit.has("visitId")) query.appendQueryParameter("visitId", visit.getString("visitId"))
+        else query.appendQueryParameter("legacy", "1")
+        return request(edge + "stamp?" + query.build().encodedQuery, token = token)
+    }
 }
