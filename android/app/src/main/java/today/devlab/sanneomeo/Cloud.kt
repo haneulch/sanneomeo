@@ -10,6 +10,8 @@ import org.json.JSONObject
 
 class HttpFailure(val status: Int) : IOException("HTTP " + status)
 
+internal class VisitRejected : IOException("Visit rejected")
+
 object Cloud {
     val enabled
         get() = BuildConfig.SUPABASE_URL.isNotBlank()
@@ -60,8 +62,13 @@ object Cloud {
 
     suspend fun passport(token: String) = request(edge + "passport", token = token)
 
-    suspend fun stamp(token: String, body: JSONObject) =
-        request(edge + "stamp", "POST", body, token)
+    suspend fun uploadVisit(token: String, body: JSONObject): JSONObject =
+        try {
+            request(edge + "queued-stamp", "POST", body, token)
+        } catch (failure: HttpFailure) {
+            if (failure.status in setOf(400, 413, 422)) throw VisitRejected()
+            throw failure
+        }
 
     suspend fun record(token: String, name: String) =
         request(edge + "stamp?m=" + Uri.encode(name), token = token)

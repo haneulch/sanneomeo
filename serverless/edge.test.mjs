@@ -10,9 +10,10 @@ globalThis.Deno = { env: { get: name => environment[name] }, serve: callback => 
 const bundle = await readFile(new URL('../supabase/functions/sanneomeo/index.js', import.meta.url));
 await import('data:text/javascript;base64,' + bundle.toString('base64'));
 const stored = new Map();
+let failIndexOnce = false;
 globalThis.fetch = async (url, options) => {
   const path = new URL(url).pathname;
-  if (path === '/auth/v1/user') return Response.json({ id: user });
+  if (path === '/auth/v1/user') return Response.json({ id: user, created_at: '2020-01-01T00:00:00Z' });
   assert.equal(options.headers.apikey, 'test-service');
   if (path === '/storage/v1/object/list/sanneomeo-verified') {
     assert.equal(JSON.parse(options.body).prefix, user + '/');
@@ -34,8 +35,13 @@ globalThis.fetch = async (url, options) => {
   assert.ok(path.startsWith(prefix));
   const name = path.slice(prefix.length);
   if (options.method === 'POST') {
-    assert.equal(options.headers['x-upsert'], 'false');
-    if (stored.has(name)) return Response.json({error:'Duplicate'}, {status:400});
+    const marker = name.startsWith('visit-');
+    assert.equal(options.headers['x-upsert'], marker ? 'true' : 'false');
+    if (marker && failIndexOnce) {
+      failIndexOnce = false;
+      return new Response(null, { status: 503 });
+    }
+    if (!marker && stored.has(name)) return Response.json({error:'Duplicate'}, {status:400});
     stored.set(name, JSON.parse(options.body));
   }
   return Response.json(stored.get(name));
@@ -71,5 +77,31 @@ test('only a recent and accurate GPS visit can create a unique account stamp', a
     method: 'DELETE', headers: { apikey: 'test-public', Authorization: 'Bearer test-user' },
   });
   assert.equal((await handler(remove)).status, 200);
+  assert.equal(stored.size, 0);
+});
+
+test('delayed delivery checks the original observation, preserves its date and is idempotent after a partial write', async () => {
+  const time = Date.parse('2026-01-05T16:30:00Z');
+  const visit = { account: user, mountain: '북한산', lat: 37.658, lng: 126.977, accuracy: 10,
+    time, checkedAt: time + 500, provider: 'gps', mock: false, photo: '/9j/abcd' };
+  assert.equal((await call('queued-stamp', visit, false)).status, 401);
+  for (const change of [{ account: 'another-user' }, { checkedAt: time + 61000 }, { time: 1000, checkedAt: 2000 },
+    { time: Date.now() + 30000, checkedAt: Date.now() + 30000 }, { checkedAt: null }, { mock: true },
+    { provider: 'network' }, { accuracy: 101 }, { lat: 34 }]) {
+    assert.equal((await call('queued-stamp', { ...visit, ...change })).status, 422);
+  }
+  assert.equal(stored.size, 0);
+  failIndexOnce = true;
+  assert.equal((await call('queued-stamp', visit)).status, 503);
+  const expected = { mountain: '북한산', date: '2026-01-06' };
+  assert.deepEqual(await (await call('queued-stamp', visit)).json(), expected);
+  assert.deepEqual(await (await call('queued-stamp', { ...visit, time: time + 86400000, checkedAt: time + 86400000 })).json(), expected);
+  assert.deepEqual((await (await call('passport')).json()).stamps, [expected]);
+  assert.deepEqual(await (await call('stamp?m=' + encodeURIComponent('북한산'))).json(), { ...expected, photo: visit.photo });
+  assert.equal(stored.size, 2);
+  const response = await handler(new Request('https://trail.invalid/functions/v1/sanneomeo/account', {
+    method: 'DELETE', headers: { apikey: 'test-public', Authorization: 'Bearer test-user' },
+  }));
+  assert.equal(response.status, 200);
   assert.equal(stored.size, 0);
 });

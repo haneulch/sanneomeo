@@ -31,6 +31,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "today.devlab.sanneomeo"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 36
         versionCode = setting("SANNEOMEO_VERSION_CODE").ifBlank { "4" }.toInt()
@@ -63,8 +64,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    implementation("androidx.work:work-runtime:2.10.5")
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.7.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     implementation("io.coil-kt:coil-compose:2.7.0")

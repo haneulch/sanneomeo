@@ -181,6 +181,19 @@ fun Passport(v: TrailModel, ads: PassportAds) {
                     v.say("No photo available.", "표시할 사진이 없습니다.", "表示できる写真がありません。", "没有可显示的照片。")
         }
     }
+    v.pendingVisits.forEach { visit ->
+        val name = visit.s("mountain")
+        Column(Gutter.fillMaxWidth().clickable { openPhoto(visit) }.padding(vertical = 4.dp)) {
+            Text(v.mountains.find { it.s("ko") == name }?.let(v::name) ?: name)
+            val status = if (visit.optBoolean("rejected"))
+                v.say("Please verify again at the mountain.", "서버 인증 실패 · 산에서 다시 인증해 주세요.",
+                    "山で再度認証してください。", "请到山上重新验证。")
+            else if (visit.optBoolean("needsSignIn"))
+                v.say("Sign in again to sync", "다시 로그인하면 동기화돼요.", "再ログインして同期", "重新登录后同步")
+            else v.pendingLabel()
+            Caption(visit.s("date") + " · " + status)
+        }
+    }
     Column(Gutter, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         names.indices.chunked(3).forEach { indices ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

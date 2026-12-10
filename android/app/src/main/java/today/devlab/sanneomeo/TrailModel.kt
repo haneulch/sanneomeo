@@ -1,13 +1,13 @@
 package today.devlab.sanneomeo
 
 import android.app.Application
+import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import androidx.work.ExistingWorkPolicy
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
@@ -15,7 +15,9 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.TimeZone
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,20 +68,12 @@ object TrailGps {
 
 @Suppress("DEPRECATION")
 class TrailModel(app: Application) : AndroidViewModel(app) {
-    private val prefs = app.getSharedPreferences("trail", 0)
-    private val secure =
-        EncryptedSharedPreferences.create(
-            app,
-            "account",
-            MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    private var session = secure.getString("session", null)?.let(::JSONObject)
-    val account
-        get() = session?.optJSONObject("user")?.s("id") ?: "guest"
-
-    private val lock = Mutex()
+    private val uploads = (app as TrailApplication).uploads
+    private val prefs = uploads.records
+    private val secure = uploads.secure
+    private val session get() = uploads.session
+    val account get() = uploads.owner ?: "guest"
+    private val lock = uploads.lock
     val cat = app.assets.open("trail.json").bufferedReader().use { JSONObject(it.readText()) }
     var mountains by
         mutableStateOf(
@@ -97,7 +91,32 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
     var syncing by mutableStateOf(false)
 
+    var pendingVisits by mutableStateOf(listOf<JSONObject>())
+        private set
+    private val stampListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        viewModelScope.launch {
+            if (key == "pending:$account" || key == "stamps:$account") readStamps()
+        }
+    }
+
+    private fun readStamps() {
+        val confirmed = uploads.outbox.confirmed(account)
+        val confirmedNames = confirmed.mapTo(mutableSetOf()) { it.s("mountain") }
+        val queue = if (signed) uploads.outbox.pending(account) else emptyList()
+        pendingVisits = queue.filterNot { it.optBoolean("rejected") && it.s("mountain") in confirmedNames }
+        val pendingNames = pendingVisits.mapTo(mutableSetOf()) { it.s("mountain") }
+        stamps = confirmed.filterNot { it.s("mountain") in pendingNames }
+    }
+
+    override fun onCleared() {
+        prefs.unregisterOnSharedPreferenceChangeListener(stampListener)
+        secure.unregisterOnSharedPreferenceChangeListener(stampListener)
+        super.onCleared()
+    }
+
     init {
+        prefs.registerOnSharedPreferenceChangeListener(stampListener)
+        secure.registerOnSharedPreferenceChangeListener(stampListener)
         restore()
         if (Cloud.enabled)
             viewModelScope.launch {
@@ -152,12 +171,13 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
                 }
                 .orEmpty()
         applyTaste(prefs.getString("taste:$account", null)?.let(::JSONObject) ?: defaults())
-        stamps = JSONArray(prefs.getString("stamps:$account", "[]")).rows()
+        readStamps()
     }
 
     private fun saveStamps(value: List<JSONObject>) {
-        stamps = value.distinctBy { it.s("mountain") }
-        prefs.edit().putString("stamps:$account", JSONArray(stamps).toString()).apply()
+        val confirmed = value.distinctBy { it.s("mountain") }
+        prefs.edit().putString("stamps:$account", JSONArray(confirmed).toString()).apply()
+        readStamps()
     }
 
     fun saveTaste() {
@@ -253,16 +273,6 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun setSession(s: JSONObject) {
-        require(
-            s.getJSONObject("user").getString("id").isNotBlank() &&
-                s.getString("access_token").isNotBlank()
-        )
-        s.put("renewAt", System.currentTimeMillis() + (s.optLong("expires_in", 3600) - 60) * 1000)
-        session = s
-        secure.edit().putString("session", s.toString()).commit()
-    }
-
     fun callback(uri: Uri?) {
         if (
             uri?.scheme != "today.devlab.sanneomeo" || uri.host != "auth" || uri.path != "/callback"
@@ -286,8 +296,9 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
                                 "POST",
                                 JSONObject().put("auth_code", code).put("code_verifier", verifier),
                             )
-                        setSession(s)
+                        uploads.setSession(s)
                         restore()
+                        uploads.resume(account, ExistingWorkPolicy.APPEND_OR_REPLACE)
                         if (
                             !prefs.contains("taste:$account") &&
                                 s.getJSONObject("user")
@@ -308,26 +319,12 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun token(): String {
-        var s = requireNotNull(session)
-        if (System.currentTimeMillis() >= s.optLong("renewAt")) {
-            s =
-                Cloud.request(
-                    "/auth/v1/token?grant_type=refresh_token",
-                    "POST",
-                    JSONObject().put("refresh_token", s.getString("refresh_token")),
-                )
-            setSession(s)
-        }
-        return s.getString("access_token")
-    }
-
     fun logout() {
         viewModelScope.launch {
             lock.withLock {
                 val previous = session
-                secure.edit().remove("session").remove("pkce").commit()
-                session = null
+                secure.edit().remove("pkce").commit()
+                uploads.setSession(null)
                 restore()
                 runCatching {
                     Cloud.request(
@@ -348,15 +345,16 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
             lock.withLock {
                 try {
                     if (owner != account) return@withLock
-                    Cloud.deleteAccount(token())
+                    Cloud.deleteAccount(uploads.token())
+                    uploads.outbox.clear(owner)
                     prefs
                         .edit()
                         .remove("taste:$owner")
                         .remove("dirty:$owner")
                         .remove("stamps:$owner")
                         .apply()
-                    secure.edit().remove("session").remove("pkce").commit()
-                    session = null
+                    secure.edit().remove("pkce").commit()
+                    uploads.setSession(null)
                     restore()
                 } catch (_: Exception) {
                     notice = failed()
@@ -369,7 +367,7 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun syncLocked() {
         if (!signed) return
-        val jwt = token()
+        val jwt = uploads.token()
         if (prefs.getBoolean("dirty:$account", false)) {
             val snapshot = taste().toString()
             Cloud.request(
@@ -395,6 +393,7 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sync() {
+        if (signed) uploads.resume(account)
         viewModelScope.launch {
             lock.withLock {
                 syncing = true
@@ -410,34 +409,38 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun collect(m: JSONObject, observation: VisitObservation, photo: String?) {
-        if (busy || has(m.s("ko"))) return
+        val name = m.s("ko")
+        if (busy || has(name) || isPending(name)) return
+        val checkedAt = System.currentTimeMillis()
+        if (!observation.validFor(m, android.os.SystemClock.elapsedRealtimeNanos())) {
+            notice = invalidVisit(observation, m)
+            return
+        }
         val owner = account
         busy = true
         viewModelScope.launch {
             lock.withLock {
                 try {
-                    if (owner != account) return@withLock
-                    if (!observation.validFor(m, android.os.SystemClock.elapsedRealtimeNanos())) {
-                        notice = invalidVisit(observation, m)
-                        return@withLock
-                    }
-                    val proof = observation.payload()
-                    val name = m.s("ko")
-                    val record =
-                        JSONObject()
-                            .put("mountain", name)
-                            .put("date", SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date()))
-                    proof.put("mountain", name)
-                    if (photo != null) proof.put("photo", photo)
+                    if (owner != account || has(name) || isPending(name)) return@withLock
+                    val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+                    if (signed) formatter.timeZone = TimeZone.getTimeZone("Asia/Seoul")
+                    val date = formatter.format(Date(observation.time))
+                    val record = JSONObject().put("mountain", name).put("date", date)
                     if (signed) {
-                        val saved = Cloud.stamp(token(), proof)
-                        saveStamps(stamps + saved)
+                        val proof = observation.payload().put("mountain", name).put("checkedAt", checkedAt).put("account", owner)
+                        if (photo != null) proof.put("photo", photo)
+                        withContext(Dispatchers.IO) {
+                            uploads.schedule(owner, name, ExistingWorkPolicy.APPEND_OR_REPLACE).result.get()
+                            uploads.outbox.enqueue(owner, proof, date)
+                        }
+                        readStamps()
+                        notice = pendingLabel()
                     } else {
                         if (photo != null)
                             prefs.edit().putString("photo:guest:$name", photo).apply()
                         saveStamps(stamps + record)
+                        notice = t("stamped")
                     }
-                    notice = t("stamped")
                 } catch (_: Exception) {
                     notice = failed()
                 } finally {
@@ -447,9 +450,13 @@ class TrailModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun pendingLabel() = say("Saved on device · Sync pending", "기기에 저장됨 · 동기화 대기", "端末に保存済み・同期待ち", "已存到设备 · 等待同步")
+    fun isPending(name: String) = pendingVisits.any { it.s("mountain") == name && !it.optBoolean("rejected") }
+
     suspend fun photo(name: String): String =
         lock.withLock {
-            if (signed) Cloud.record(token(), name).s("photo")
+            if (pendingVisits.any { it.s("mountain") == name }) uploads.outbox.proof(account, name)?.s("photo").orEmpty()
+            else if (signed) Cloud.record(uploads.token(), name).s("photo")
             else prefs.getString("photo:guest:$name", "").orEmpty()
         }
 }

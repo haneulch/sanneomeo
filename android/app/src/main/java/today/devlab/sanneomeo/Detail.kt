@@ -265,6 +265,7 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
     var completing by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val already = v.has(m.s("ko"))
+    val pending = v.isPending(m.s("ko"))
     val locate = gpsRequest { fix ->
         checking = false
         val observation = fix?.observation()
@@ -315,7 +316,7 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
         }
     Button(
         onClick = {
-            if (already) passport()
+            if (already || pending) passport()
             else {
                 checking = true
                 locate()
@@ -332,6 +333,7 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
             checking -> v.t("stampChecking")
             v.busy -> v.say("Saving stamp…", "스탬프 저장 중…", "スタンプを保存中…", "正在保存印章…")
             already -> v.t("stamped")
+            pending -> v.pendingLabel()
             else -> v.say("Verify visit", "방문 인증하기", "訪問を認証", "验证到访")
         })
     }
