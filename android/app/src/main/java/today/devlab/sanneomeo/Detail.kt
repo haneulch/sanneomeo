@@ -170,6 +170,12 @@ fun Detail(v: TrailModel, m: JSONObject, back: () -> Unit, passport: () -> Unit)
             }
         }
     }
+    if (hasCoords) VisitZone(v, m.optDouble("lat"), m.optDouble("lng"))
+    else Box(Gutter) {
+        Caption(v.say("Stamp zone coordinates unavailable.", "산의 기준 좌표가 없어 인증 구역을 표시할 수 없어요.",
+            "基準座標がないため認証エリアを表示できません。", "缺少山峰坐标，无法显示验证区域。"))
+    }
+    VisitButton(v, m, passport)
     OutlinedButton(
         onClick = { openMap(ctx, v, m) },
         modifier = Gutter.fillMaxWidth(),
@@ -248,7 +254,6 @@ fun Detail(v: TrailModel, m: JSONObject, back: () -> Unit, passport: () -> Unit)
             "storySrc",
             listOf(temple.line("name", "founded"), temple.s("history")),
         )
-    VisitButton(v, m, passport)
 }
 
 @Composable
@@ -327,7 +332,7 @@ private fun VisitButton(v: TrailModel, m: JSONObject, passport: () -> Unit) {
             checking -> v.t("stampChecking")
             v.busy -> v.say("Saving stamp…", "스탬프 저장 중…", "スタンプを保存中…", "正在保存印章…")
             already -> v.t("stamped")
-            else -> v.t("cta")
+            else -> v.say("Verify visit", "방문 인증하기", "訪問を認証", "验证到访")
         })
     }
     if (ask)
